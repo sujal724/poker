@@ -163,26 +163,71 @@
 
 ## Traceability
 
-Which phases cover which requirements. Updated during roadmap creation.
+Which phases cover which requirements. Created during roadmap phase mapping.
 
-| Requirement | Category | Phase | Status |
-|-------------|----------|-------|--------|
-| ENGINE-01 to ENGINE-08 | Game Engine | Phase 1 | Pending |
-| MULTI-01 to MULTI-10 | Multiplayer | Phase 2 | Pending |
-| SESSION-01 to SESSION-08 | Sessions | Phase 2 | Pending |
-| GAME-01 to GAME-10 | Game Features | Phase 2 | Pending |
-| PERSIST-01 to PERSIST-06 | Persistence | Phase 2 | Pending |
-| UI-01 to UI-10 | UI | Phase 2 | Pending |
-| AGENT-01 to AGENT-08 | Agent Integration | Phase 4 | Pending |
-| OBS-01 to OBS-07 | Observability | Phase 3 | Pending |
-| TEST-01 to TEST-08 | Testing | Phase 3 | Pending |
+### Phase 1: Game Engine Generalization
 
-**Coverage:**
-- v1 requirements: 64 total
-- Mapped to phases: 64
-- Unmapped: 0 ✓
+**Requirements (11 total):**
+
+| Requirement | Category | Status |
+|-------------|----------|--------|
+| ENGINE-01 | Game Engine | Pending |
+| ENGINE-02 | Game Engine | Pending |
+| ENGINE-03 | Game Engine | Pending |
+| ENGINE-04 | Game Engine | Pending |
+| ENGINE-05 | Game Engine | Pending |
+| ENGINE-06 | Game Engine | Pending |
+| ENGINE-07 | Game Engine | Pending |
+| ENGINE-08 | Game Engine | Pending |
+| TEST-01 | Testing | Pending |
+| TEST-02 | Testing | Pending |
+| TEST-07 | Testing | Pending |
+
+### Phase 2: Multiplayer Infrastructure
+
+**Requirements (44 total):**
+
+| Requirement | Category | Status |
+|-------------|----------|--------|
+| MULTI-01 to MULTI-10 | Multiplayer | Pending |
+| SESSION-01 to SESSION-08 | Sessions | Pending |
+| GAME-01 to GAME-10 | Game Features | Pending |
+| PERSIST-01 to PERSIST-06 | Persistence | Pending |
+| UI-01 to UI-10 | UI | Pending |
+
+### Phase 3: Testing & Observability
+
+**Requirements (13 total):**
+
+| Requirement | Category | Status |
+|-------------|----------|--------|
+| OBS-01 to OBS-07 | Observability | Pending |
+| TEST-03 to TEST-08 | Testing | Pending |
+
+### Phase 4: AI Agent Integration
+
+**Requirements (8 total):**
+
+| Requirement | Category | Status |
+|-------------|----------|--------|
+| AGENT-01 to AGENT-08 | Agent Integration | Pending |
+
+---
+
+## Coverage Summary
+
+| Phase | Requirements | Count | Status |
+|-------|--------------|-------|--------|
+| Phase 1 | ENGINE-01 through ENGINE-08, TEST-01, TEST-02, TEST-07 | 11 | Pending |
+| Phase 2 | MULTI-01 through MULTI-10, SESSION-01 through SESSION-08, GAME-01 through GAME-10, PERSIST-01 through PERSIST-06, UI-01 through UI-10 | 44 | Pending |
+| Phase 3 | OBS-01 through OBS-07, TEST-03 through TEST-08 | 13 | Pending |
+| Phase 4 | AGENT-01 through AGENT-08 | 8 | Pending |
+| **Total v1** | — | **64** | — |
+| **Mapped** | — | **64** | **✓** |
+| **Unmapped** | — | **0** | **✓** |
 
 ---
 
 **Requirements defined:** 2026-04-30  
-**Last updated:** 2026-04-30 after research synthesis
+**Traceability updated:** 2026-04-30 after roadmap creation  
+**Model:** 4-phase sequential with overlapping execution
