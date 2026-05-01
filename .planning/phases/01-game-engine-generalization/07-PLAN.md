@@ -22,6 +22,7 @@ files_modified:
   - rust/crates/poker-engine/src/validation/rules/all_in_bounds.rs
   - rust/crates/poker-engine/src/validation/rules/duplicate_action.rs
   - rust/crates/poker-engine/src/state/table.rs
+  - rust/crates/poker-engine/src/events/apply.rs  # M-8: update last_raise_size on HandStarted (=big_blind) and ActionApplied (Bet/Raise/AllIn delta)
   - rust/crates/poker-engine/tests/validation_rules.rs
   - rust/crates/poker-engine/tests/replay_invariance.rs
 autonomous: true
@@ -37,6 +38,10 @@ must_haves:
     - "Each of the 8 NLH validation rules has at least one positive (legal) and one negative (illegal) test case"
     - "Table::apply(action) validates via Validator before mutating via events::apply (single end-to-end pathway)"
     - "Crate-level Error facade composes ValidationError, EngineError, RngError, EventError, EvalError via #[from]"
+    - "M-8: events/apply.rs Event::HandStarted handler sets table.last_raise_size = config.big_blind"
+    - "M-8: events/apply.rs Event::ActionApplied handler sets table.last_raise_size = delta_above_max for Bet/Raise/AllIn (only when delta > 0)"
+    - "M-8 verification: with last_raise_size correctly maintained, MinRaiseRule rejects a $1-over-current raise (proves rule is not neutralized)"
+    - "M-2: Plan 07 tests use poker-engine = { path = \"../poker-engine\", features = [\"test-helpers\"] } in poker-py dev-deps if needed; integration tests in poker-engine itself use the workspace self-include with test-helpers feature (declared in Plan 01)"
   artifacts:
     - path: "rust/crates/poker-engine/src/variants/trait_def.rs"
       provides: "GameVariant trait + StreetTransition + BettingStructure"
@@ -330,7 +335,7 @@ Action -> Event derivation: Table::apply, after validation, must derive an Event
 REMINDER: After Task 1, NLH::validation_rules returns vec![] — Task::apply will only call Validator with an empty rule set, so any action passes validation. Task 2 fixes this by populating the rule list.
   </action>
   <verify>
-    <automated>cd rust && cargo build -p poker-engine 2>&1 && cargo test -p poker-engine variants:: 2>&1 | tee /tmp/var-test.log && grep -q "test result: ok" /tmp/var-test.log && cargo test -p poker-engine --test replay_invariance 2>&1 | tee /tmp/replay-mig.log && grep -q "test result: ok. 2 passed" /tmp/replay-mig.log && cargo clippy -p poker-engine -- -D warnings 2>&1 && grep -q "pub trait GameVariant" crates/poker-engine/src/variants/trait_def.rs && grep -q "impl GameVariant for NoLimitHoldem" crates/poker-engine/src/variants/nlh.rs && ! grep -q "pub trait VariantHook" crates/poker-engine/src/state/table.rs</automated>
+    <automated>cd rust && cargo build -p poker-engine 2>&1 && cargo test -p poker-engine variants:: 2>&1 | tee /tmp/var-test.log && grep -q "test result: ok" /tmp/var-test.log && cargo test -p poker-engine --test replay_invariance 2>&1 | tee /tmp/replay-mig.log && grep -qE "test result: ok\. ([2-9]|[1-9][0-9]+) passed" /tmp/replay-mig.log && cargo clippy -p poker-engine -- -D warnings 2>&1 && grep -q "pub trait GameVariant" crates/poker-engine/src/variants/trait_def.rs && grep -q "impl GameVariant for NoLimitHoldem" crates/poker-engine/src/variants/nlh.rs && ! grep -q "pub trait VariantHook" crates/poker-engine/src/state/table.rs</automated>
   </verify>
   <done>
     - GameVariant trait declared with all 11 methods
@@ -659,7 +664,22 @@ REMINDER: After Task 1, NLH::validation_rules returns vec![] — Task::apply wil
        }
 
 6. UPDATE `rust/crates/poker-engine/src/state/table.rs` to:
-   - Add fields (pub(crate)): `last_raise_size: u64`. Default in `Table::empty` to `0` (set by HandStarted apply path).
+   - Add fields (pub(crate)): `last_raise_size: u64`. Default in `Table::empty` to `0`. **(M-8)** This field is updated by `events/apply.rs` (Plan 05's file, which Plan 07 amends — see step "M-8 events/apply.rs edits" below):
+     - On `Event::HandStarted`: set `table.last_raise_size = config.big_blind` (initial open-raise minimum is at least one big-blind increment)
+     - On `Event::ActionApplied { action: Action::Bet { amount } }`: compute `delta = amount - prior_max_commitment`; if delta > 0, set `table.last_raise_size = delta`
+     - On `Event::ActionApplied { action: Action::Raise { to_amount } }`: compute `delta = to_amount - prior_max_commitment`; if delta > 0, set `table.last_raise_size = delta`
+     - On `Event::ActionApplied { action: Action::AllIn { amount } }` when amount > prior_max_commitment: set `table.last_raise_size = amount - prior_max_commitment` ONLY IF the all-in re-opens action (i.e., delta >= prior last_raise_size); otherwise leave unchanged (short all-in does not reset min raise per WSOP rules)
+     - On any other action (Fold/Check/Call): no change to last_raise_size
+
+**M-8 events/apply.rs edits (Plan 07 owns this amendment):** Open `rust/crates/poker-engine/src/events/apply.rs` (Plan 05's file) and add the above last_raise_size update logic to the existing `Event::HandStarted` and `Event::ActionApplied` match arms. Add a unit test in apply.rs `#[cfg(test)] mod tests`:
+   ```rust
+   #[test]
+   fn last_raise_size_updates_on_open_raise() {
+       // After HandStarted with bb=10, last_raise_size == 10
+       // After Bet(20) over 0, last_raise_size == 20
+       // After Raise(60) over 20, last_raise_size == 40
+   }
+   ```
    - Add accessors: `pub fn config(&self) -> &TableConfig { &self.config }`, `pub fn last_raise_size(&self) -> u64 { self.last_raise_size }`, `pub fn current_max_commitment(&self) -> u64 { self.seats.iter().map(|s| s.commitment).max().unwrap_or(0) }`
    - Add the public `apply` method (the wiring of validate -> derive -> mutate):
 

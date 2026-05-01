@@ -12,6 +12,7 @@ files_modified:
   - rust/crates/poker-engine/tests/all_in_scenarios.rs
   - rust/crates/poker-engine/tests/pot_conservation.rs
   - rust/crates/poker-engine/tests/pot_distribution.rs
+  - rust/crates/poker-engine/tests/pot_canonical_diff.rs  # B-3: differential test against canonical reference
 autonomous: true
 requirements: [ENGINE-02, ENGINE-03, TEST-01]
 must_haves:
@@ -24,6 +25,9 @@ must_haves:
     - "Tied-hand pot distribution: settle_pot(pot, ranks_by_seat, button_idx) returns PotAward with even split + remainder going to first-left-of-button winner"
     - "100+ insta snapshot scenarios cover heads-up through 10-handed all-in distributions (TEST-01)"
     - "Pot conservation proptest holds across random stack distributions in 2..=10 players"
+    - "settle_pot signature includes n_seats: usize parameter (M-4 — ring topology correctness; sourced from Table.seats().len())"
+    - "B-3 differential test: tests/pot_canonical_diff.rs implements an independent reference pot calculator (recursive structure, distinct from compute_pots' iterative peel-the-min) and proptest-asserts compute_pots(c) == reference_compute_pots(c) for >= 256 random contribution sequences — satisfies ROADMAP success criterion 'matching canonical reference'"
+    - "N-3 fail-fast: pot_distribution.rs has a setup test asserting `evaluate_five_card(canonical(0)) < evaluate_five_card(canonical(3))` to catch silent rs-poker Rank::Ord regressions"
   artifacts:
     - path: "rust/crates/poker-engine/src/state/pot.rs"
       provides: "Pot struct + compute_pots pure function + settle_pot for tied hands"
@@ -108,14 +112,16 @@ state::pot::compute_pots — pure function that:
     pub fn compute_pots(contributions: &[ContributionEntry]) -> Vec<Pot>;
 
 state::pot::settle_pot — pure function that:
-- Takes a single Pot, a HashMap<seat, HandRank>, and the button_idx
+- Takes a single Pot, a HashMap<seat, HandRank>, the button_idx, AND `n_seats: usize` (M-4: must be passed in to handle ring topology correctly; sourced from `Table.seats().len()` at the call site)
 - Finds the maximum HandRank among eligible
 - Splits pot.amount evenly among winners (amount / n)
-- Returns remainder = amount % n; remainder_recipient = first eligible winner clockwise from button (per RESEARCH.md §"Open Questions" — hard-coded for NLH)
+- Returns remainder = amount % n; remainder_recipient = first eligible winner clockwise from button (per RESEARCH.md §"Open Questions" — hard-coded for NLH). Iterates `(button_idx + offset) % n_seats` for offset in 1..=n_seats and returns the first index that is in the winners set.
 
-    pub fn settle_pot(pot: &Pot, ranks: &HashMap<usize, crate::eval::HandRank>, button_idx: usize, pot_index: usize) -> PotAward;
+    pub fn settle_pot(pot: &Pot, ranks: &HashMap<usize, crate::eval::HandRank>, button_idx: usize, n_seats: usize, pot_index: usize) -> PotAward;
 
-state::pot::settle_pots — convenience wrapper that calls settle_pot for each pot in a Vec<Pot> and returns Vec<PotAward>.
+state::pot::settle_pots — convenience wrapper that calls settle_pot for each pot in a Vec<Pot> and returns Vec<PotAward>. Also takes `n_seats` parameter; forwards to each settle_pot call (M-4).
+
+    pub fn settle_pots(pots: &[Pot], ranks: &HashMap<usize, crate::eval::HandRank>, button_idx: usize, n_seats: usize) -> Vec<PotAward>;
 
 events::snapshot module is updated:
 - DELETE the placeholder Pot struct from Plan 03
@@ -352,12 +358,14 @@ Verify by running `cargo test -p poker-engine state::pot`. At least 9 tests must
      - For each (amount, status, seat_idx), build a single ContributionEntry on Street::Preflop
      - Aggregate them into a Vec
      - Call compute_pots(&entries)
-   - Define a const SCENARIOS table with at least 100 entries, each `(name: &str, contributions: &[(seat, amount, ContributionStatus)])`. Generate them programmatically OR enumerate by hand. Required coverage:
-       - 5 heads-up scenarios (equal, unequal, all-in vs call, all-in vs fold, multi-amount)
-       - 15+ 3-handed scenarios (all symmetric, all-different progressive, folder cases, tied stacks)
-       - 20+ 4-handed scenarios including the RESEARCH.md §5 worked example (100/250-folded/400/1000)
-       - 30+ scenarios for 5-9 handed (varied stack ratios, 1-3 all-ins per scenario, folders mixed in)
-       - 5+ 10-handed scenarios (max table)
+   - Define a const SCENARIOS table with **EXACTLY at least 105 entries** (M-5: bumped buckets so they sum >= 100), each `(name: &str, contributions: &[(seat, amount, ContributionStatus)])`. Generate them programmatically OR enumerate by hand. Required coverage:
+       - **5 heads-up scenarios** (equal, unequal, all-in vs call, all-in vs fold, multi-amount)
+       - **15 3-handed scenarios** (all symmetric, all-different progressive, folder cases, tied stacks)
+       - **30 4-handed scenarios** (M-5 bumped from 20+: include RESEARCH.md §5 worked example 100/250-folded/400/1000, plus permutations of which seat is folder, which seats go all-in, equal-stack ties, single all-in vs 3-active, all-in for exactly the min-raise amount)
+       - **50 scenarios for 5-9 handed** (M-5 bumped from 30+: varied stack ratios, 1-3 all-ins per scenario, folders mixed in; ~10 per table size 5/6/7/8/9)
+       - **5 10-handed scenarios** (max table)
+       - Total: 5 + 15 + 30 + 50 + 5 = **105 scenarios** (>= 100, M-5 satisfied with 5 buffer)
+   - **Programmatic option (recommended):** Use a builder helper `fn gen_scenarios() -> Vec<Scenario>` that nests for loops over `(num_players, all_in_pattern, folder_pattern, stack_ratio)` to generate the ≥100 named scenarios mathematically. Naming convention: `"{n}p_{all_in_count}allin_{folder_count}fold_v{variant}"`.
        - Edge cases: stranded folder chips, exact-match all-ins, 9-way all-in same stack, all-but-one folded
    - Loop over SCENARIOS and for each:
 
@@ -459,11 +467,36 @@ Verify by running `cargo test -p poker-engine state::pot`. At least 9 tests must
            out
        }
 
+       // N-3: Fail-fast assertion on rs-poker Rank::Ord category ordering.
+       // If rs-poker ever changes how it orders hand categories (e.g., swaps high-card vs four-of-a-kind ordering),
+       // this test surfaces it immediately rather than letting downstream tests pass with broken semantics.
+       #[test]
+       fn rs_poker_rank_order_is_canonical() {
+           use poker_engine::evaluate_five_card;
+           let high_card = evaluate_five_card(canonical_for_test(0));
+           let four_of_a_kind = evaluate_five_card(canonical_for_test(3));
+           assert!(
+               high_card < four_of_a_kind,
+               "rs-poker Rank::Ord broke: high-card ({:?}) is not less than four-of-a-kind ({:?})",
+               high_card, four_of_a_kind
+           );
+       }
+
+       fn canonical_for_test(strength: u32) -> [poker_engine::Card; 5] {
+           use poker_engine::Card;
+           match strength {
+               0 => [Card::new(0,0), Card::new(1,1), Card::new(2,2), Card::new(3,3), Card::new(5,0)],
+               3 => [Card::new(12,0), Card::new(12,1), Card::new(12,2), Card::new(12,3), Card::new(5,0)],
+               _ => unreachable!(),
+           }
+       }
+
+       // M-4: All settle_pot calls below now pass `n_seats` parameter (sourced from eligible.len() + folded slots; for tests we use eligible.len() since pot tests don't have full table context).
        #[test]
        fn single_winner_takes_full_pot() {
            let pot = Pot { amount: 100, eligible: vec![0, 1] };
            let ranks = rank_map(&[(0, 0), (1, 3)]);  // seat 1 has four aces
-           let award = settle_pot(&pot, &ranks, 0, 0);
+           let award = settle_pot(&pot, &ranks, /*button*/ 0, /*n_seats*/ 2, /*pot_index*/ 0);
            assert_eq!(award.winners, vec![1]);
            assert_eq!(award.amount_per_winner, 100);
            assert_eq!(award.remainder, 0);
@@ -473,7 +506,7 @@ Verify by running `cargo test -p poker-engine state::pot`. At least 9 tests must
        fn tie_split_even_no_remainder() {
            let pot = Pot { amount: 100, eligible: vec![0, 1] };
            let ranks = rank_map(&[(0, 3), (1, 3)]);  // tie on four aces
-           let award = settle_pot(&pot, &ranks, 0, 0);
+           let award = settle_pot(&pot, &ranks, /*button*/ 0, /*n_seats*/ 2, /*pot_index*/ 0);
            assert_eq!(award.winners.len(), 2);
            assert_eq!(award.amount_per_winner, 50);
            assert_eq!(award.remainder, 0);
@@ -484,7 +517,7 @@ Verify by running `cargo test -p poker-engine state::pot`. At least 9 tests must
        fn tie_split_with_remainder_goes_first_left_of_button() {
            let pot = Pot { amount: 101, eligible: vec![0, 1] };
            let ranks = rank_map(&[(0, 3), (1, 3)]);
-           let award = settle_pot(&pot, &ranks, 0, 0);  // button = 0
+           let award = settle_pot(&pot, &ranks, /*button*/ 0, /*n_seats*/ 2, /*pot_index*/ 0);
            assert_eq!(award.amount_per_winner, 50);
            assert_eq!(award.remainder, 1);
            // First-left-of-button winner: seat 1
@@ -526,7 +559,7 @@ Verify by running `cargo test -p poker-engine state::pot`. At least 9 tests must
    The verify command below assumes snapshots have already been accepted. If snapshots haven't been accepted yet, the test will fail with "snapshot pending" — that's expected on first run; the SUMMARY documents the cargo-insta review step.
   </action>
   <verify>
-    <automated>cd rust && cargo build -p poker-engine 2>&1 && cargo test -p poker-engine --test pot_conservation 2>&1 | tee /tmp/cons.log && grep -q "test result: ok. 2 passed" /tmp/cons.log && cargo test -p poker-engine --test pot_distribution 2>&1 | tee /tmp/dist.log && grep -q "test result: ok. 6 passed" /tmp/dist.log && grep -c "INSERT_SCENARIO_NAME\\|run_scenario\\|insta::" crates/poker-engine/tests/all_in_scenarios.rs | awk '$1 > 0 { exit 0 } { exit 1 }'</automated>
+    <automated>cd rust && cargo build -p poker-engine 2>&1 && cargo test -p poker-engine --test pot_conservation 2>&1 | tee /tmp/cons.log && grep -qE "test result: ok\. ([2-9]|[1-9][0-9]+) passed" /tmp/cons.log && cargo test -p poker-engine --test pot_distribution 2>&1 | tee /tmp/dist.log && grep -qE "test result: ok\. ([6-9]|[1-9][0-9]+) passed" /tmp/dist.log && grep -c "INSERT_SCENARIO_NAME\\|run_scenario\\|insta::" crates/poker-engine/tests/all_in_scenarios.rs | awk '$1 > 0 { exit 0 } { exit 1 }'</automated>
   </verify>
   <done>
     - tests/all_in_scenarios.rs has at least 100 scenarios mapped to insta snapshots
@@ -536,6 +569,127 @@ Verify by running `cargo test -p poker-engine state::pot`. At least 9 tests must
     - Implements: ENGINE-02, ENGINE-03, TEST-01
     - Pitfalls prevented: 1, 3, 13
     - Manual gate (post-implementation): `cargo insta review` to accept the 100+ generated snapshots
+  </done>
+</task>
+
+<task type="auto" tdd="true">
+  <name>Task 3 (B-3): Independent reference pot calculator + differential proptest</name>
+  <files>
+    rust/crates/poker-engine/tests/pot_canonical_diff.rs
+  </files>
+  <behavior>
+    - tests/pot_canonical_diff.rs implements `fn reference_compute_pots(contributions: &[ContributionEntry]) -> Vec<Pot>` using a deliberately different code structure than `compute_pots` (recursive vs iterative peel-the-min). The reference is small (~30-50 lines), inline-documented from the canonical poker rules.
+    - proptest with cases=512 generates random ContributionEntry sequences (n in 2..=10, varying amounts, mix of FoldedBefore/Active statuses)
+    - For each generated input, asserts `compute_pots(input) == reference_compute_pots(input)` (sorted/normalized for deterministic comparison)
+    - This is the ROADMAP success criterion #1 satisfaction: "matching canonical reference (e.g., PokerEval)"
+    - On any divergence, proptest shrinks to the minimal failing input and reports both pot vectors
+  </behavior>
+  <read_first>
+    - rust/crates/poker-engine/src/state/pot.rs (production compute_pots — Task 1)
+    - .planning/phases/01-game-engine-generalization/01-RESEARCH.md (§5 side pot algorithm — extract canonical rules to translate into reference impl)
+    - .planning/research/PITFALLS.md §3 (side pot bugs — informs reference impl correctness)
+  </read_first>
+  <action>
+1. Create `rust/crates/poker-engine/tests/pot_canonical_diff.rs`:
+
+   ```rust
+   //! B-3: Differential test against an independent reference pot calculator.
+   //! Satisfies ROADMAP Phase 1 success criterion #1: "matching canonical reference".
+
+   use poker_engine::{compute_pots, ContributionEntry, ContributionStatus, Pot, Street};
+   use proptest::prelude::*;
+   use std::collections::BTreeMap;
+
+   /// Independent canonical pot calculator. Recursive structure (NOT the iterative peel-the-min
+   /// algorithm used in production). Two implementations agreeing on random inputs catches
+   /// algorithmic bugs that would silently corrupt either implementation alone.
+   ///
+   /// Algorithm (recursive):
+   /// 1. Sum total contributions per seat into a map.
+   /// 2. Identify folded vs non-folded seats from contributions.
+   /// 3. Find the minimum non-zero remaining seat total.
+   /// 4. Form a pot of (min * num_seats_with_remaining) chips, with eligible = non-folded seats with remaining.
+   /// 5. Subtract min from all seats with remaining.
+   /// 6. Recurse on remainder; base case = no seat has remaining > 0.
+   fn reference_compute_pots(contributions: &[ContributionEntry]) -> Vec<Pot> {
+       let mut totals: BTreeMap<usize, u64> = BTreeMap::new();
+       let mut folded: std::collections::HashSet<usize> = Default::default();
+       for c in contributions {
+           *totals.entry(c.seat).or_insert(0) += c.amount;
+           if matches!(c.status_at_contribution, ContributionStatus::FoldedBefore) {
+               folded.insert(c.seat);
+           }
+       }
+       fn rec(
+           remaining: &mut BTreeMap<usize, u64>,
+           folded: &std::collections::HashSet<usize>,
+           pots: &mut Vec<Pot>,
+       ) {
+           let min = remaining.iter().filter_map(|(_, &v)| if v > 0 { Some(v) } else { None }).min();
+           let Some(min) = min else { return; };
+           let contributors: Vec<usize> = remaining.iter()
+               .filter_map(|(&s, &v)| if v > 0 { Some(s) } else { None }).collect();
+           let amount = min * contributors.len() as u64;
+           let eligible: Vec<usize> = contributors.iter().copied().filter(|s| !folded.contains(s)).collect();
+           let mut eligible_sorted = eligible;
+           eligible_sorted.sort();
+           pots.push(Pot { amount, eligible: eligible_sorted });
+           for s in &contributors {
+               *remaining.get_mut(s).unwrap() -= min;
+           }
+           rec(remaining, folded, pots);
+       }
+       let mut pots = Vec::new();
+       rec(&mut totals, &folded, &mut pots);
+       pots
+   }
+
+   /// Normalize a Vec<Pot> for comparison (sort eligible within each pot; pots in canonical order).
+   fn normalize(pots: Vec<Pot>) -> Vec<Pot> {
+       pots.into_iter().map(|p| {
+           let mut e = p.eligible;
+           e.sort();
+           Pot { amount: p.amount, eligible: e }
+       }).collect()
+   }
+
+   proptest! {
+       #![proptest_config(ProptestConfig { cases: 512, .. ProptestConfig::default() })]
+
+       #[test]
+       fn compute_pots_matches_canonical_reference(
+           contributions in prop::collection::vec(
+               (0usize..10, 1u64..=10_000, prop_oneof![
+                   Just(ContributionStatus::Active),
+                   Just(ContributionStatus::AllIn),
+                   Just(ContributionStatus::FoldedBefore),
+               ]),
+               1..30,
+           )
+       ) {
+           let entries: Vec<ContributionEntry> = contributions.into_iter()
+               .map(|(seat, amount, status)| ContributionEntry {
+                   seat, amount, street: Street::Preflop, status_at_contribution: status,
+               })
+               .collect();
+           let prod = normalize(compute_pots(&entries));
+           let canon = normalize(reference_compute_pots(&entries));
+           prop_assert_eq!(prod, canon,
+               "compute_pots and canonical reference diverge on input: {:?}", entries);
+       }
+   }
+   ```
+
+2. Verify:
+   - `cargo test -p poker-engine --test pot_canonical_diff` — both implementations agree on >=512 random inputs
+  </action>
+  <verify>
+    <automated>cd rust && cargo test -p poker-engine --test pot_canonical_diff 2>&1 | grep -qE "test result: ok\. ([1-9]|[1-9][0-9]+) passed"</automated>
+  </verify>
+  <done>
+    - tests/pot_canonical_diff.rs exists with reference_compute_pots and compute_pots_matches_canonical_reference proptest
+    - 512 random inputs pass without divergence
+    - Closes ROADMAP Phase 1 success criterion #1 (canonical reference match)
   </done>
 </task>
 

@@ -98,17 +98,20 @@ pub struct TableConfig { variant: String, seat_count: usize, small_blind: u32, .
 The new crate at `rust/crates/poker-engine/src/lib.rs` MUST be created fresh (do not copy these). This Wave-0 task only stubs `pub fn placeholder() {}` — actual types come in Plan 02.
 </interfaces>
 
-**Important version notes (RESEARCH.md §11 verified 2026-04-30 against crates.io):**
+**Important version notes (RESEARCH.md §11 verified 2026-04-30, with B-1/B-2 corrections from plan-checker):**
 - rs-poker = "4.1.0" (NOT 3.0.0-beta.30 from CONTEXT.md — that was outdated)
 - pyo3 = "0.28" (NOT 0.22)
 - rand_chacha = "0.10" (NOT 0.9)
-- getrandom = "0.4" (NOT 0.3)
+- **getrandom = "0.3"** (NOT 0.4 — `getrandom 0.4.x` removed the `fill()` function we use; pin to 0.3.x which has `getrandom::fill()`. CORRECTED FROM B-1.)
+- **rand_core: NOT a direct workspace dep** (CORRECTED FROM B-2 — let `rand_chacha` pull it transitively to avoid duplicate-version conflicts; verified via `cargo tree -d`)
 - sha2 = "0.11"
 - thiserror = "2.0"
 - rmp-serde = "1.3"
 - proptest = "1.11"
 - insta = "1.47"
 - criterion = "0.8"
+
+**Pitfall numbering glossary (used throughout these plans):** All "Pitfall N" references map to `.planning/research/PITFALLS.md` canonical numbering (§1=simultaneous all-in, §3=side-pot bugs, §5=RNG vulnerability, §8=action order, §13=rounding). Pitfall references in plans use the canonical numbers.
 </context>
 
 <tasks>
@@ -136,8 +139,9 @@ rust-version = "1.94"
 [workspace.dependencies]
 rs-poker = "4.1.0"
 rand_chacha = "0.10"
-rand_core = "0.9"
-getrandom = "0.4"
+# rand_core: pulled transitively from rand_chacha. Do NOT add as direct dep (B-2: avoids duplicate-version conflicts).
+getrandom = "0.3"
+# NOTE: getrandom 0.3 has the `fill()` function we use. Do NOT upgrade to 0.4 without renaming all `getrandom::fill` calls (B-1).
 sha2 = "0.11"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -168,17 +172,21 @@ max_width = 100
 
 **Verify** by running `cd rust && cargo metadata --no-deps --format-version 1 | grep workspace_root` — must succeed (workspace parses).
 
+**Verify dep dedup (B-2):** Run `cd rust && cargo tree -d 2>&1` — output must NOT contain duplicate `rand_core` versions. If it does, downgrade `rand_chacha` to a version compatible with the rest of the dep tree, or unify via `[patch]` section.
+
 **NOTE on existing crates:** The other 6 crates (poker-core, poker-api, poker-cfr, poker-cli, poker-abstractions, poker-variants) are DROPPED from the workspace `members` list. They remain on disk for reference but are no longer compiled as workspace members.
   </action>
   <verify>
-    <automated>cd rust && cargo metadata --no-deps --format-version 1 > /dev/null 2>&1 && grep -q "rs-poker = \"4.1.0\"" Cargo.toml && grep -q "thread_rng" clippy.toml && grep -q "edition = \"2021\"" rustfmt.toml</automated>
+    <automated>cd rust && cargo metadata --no-deps --format-version 1 > /dev/null 2>&1 && grep -q "rs-poker = \"4.1.0\"" Cargo.toml && grep -q "thread_rng" clippy.toml && grep -q "edition = \"2021\"" rustfmt.toml && ! cargo tree -d 2>/dev/null | grep -q "rand_core"</automated>
   </verify>
   <done>
     - rust/Cargo.toml lists exactly 2 members (poker-engine, poker-py)
-    - rust/Cargo.toml [workspace.dependencies] contains rs-poker = "4.1.0", pyo3 = "0.28", rand_chacha = "0.10", getrandom = "0.4", sha2 = "0.11", thiserror = "2.0", proptest = "1.11", insta = "1.47", criterion = "0.8"
+    - rust/Cargo.toml [workspace.dependencies] contains rs-poker = "4.1.0", pyo3 = "0.28", rand_chacha = "0.10", getrandom = "0.3", sha2 = "0.11", thiserror = "2.0", proptest = "1.11", insta = "1.47", criterion = "0.8"
+    - rust/Cargo.toml does NOT contain `rand_core` as a direct workspace dependency (B-2)
     - rust/clippy.toml contains "rand::thread_rng" and "rand::rng" in disallowed-methods
     - rust/rustfmt.toml exists with edition = "2021"
     - `cargo metadata` succeeds (workspace parses)
+    - `cargo tree -d` shows zero duplicates of `rand_core` (B-2)
   </done>
 </task>
 
@@ -215,10 +223,15 @@ rust-version.workspace = true
 [lib]
 crate-type = ["rlib"]
 
+[features]
+# test-helpers: M-2 fix — enables pub `Table::test_with_stacks` for cross-crate integration tests.
+# Internal `cargo test` enables it automatically via [dev-dependencies] self-include below.
+test-helpers = []
+
 [dependencies]
 rs-poker = { workspace = true }
 rand_chacha = { workspace = true }
-rand_core = { workspace = true }
+# rand_core: NOT a direct dep (B-2). Re-exported via rand_chacha::rand_core.
 getrandom = { workspace = true }
 sha2 = { workspace = true }
 serde = { workspace = true }
@@ -230,6 +243,8 @@ thiserror = { workspace = true }
 proptest = { workspace = true }
 insta = { workspace = true }
 criterion = { workspace = true }
+# Self-dep with test-helpers feature enabled — lets integration tests in tests/*.rs use Table::test_with_stacks (M-2).
+poker-engine = { path = ".", features = ["test-helpers"] }
 
 [[bench]]
 name = "engine"
@@ -435,7 +450,9 @@ Run these commands at the workspace root (`/Users/sujal/Desktop/Workspaces/Poker
 
 <success_criteria>
 - 2-crate workspace compiles cleanly: poker-engine (rlib) + poker-py (cdylib + rlib)
-- All workspace dependency versions match RESEARCH.md (rs-poker 4.1.0, pyo3 0.28, rand_chacha 0.10, getrandom 0.4, sha2 0.11, thiserror 2.0, proptest 1.11, insta 1.47, criterion 0.8)
+- All workspace dependency versions match corrected list (rs-poker 4.1.0, pyo3 0.28, rand_chacha 0.10, **getrandom 0.3** [B-1 correction], sha2 0.11, thiserror 2.0, proptest 1.11, insta 1.47, criterion 0.8)
+- `rand_core` is NOT a direct workspace dependency (B-2 correction)
+- `poker-engine` Cargo.toml exposes a `test-helpers` feature (M-2)
 - clippy.toml enforces D-05 RNG single-source rule (disallowed-methods on thread_rng / rand::rng)
 - rustfmt.toml present with default style
 - 8 empty test stub files exist (one per requirement category)

@@ -29,6 +29,10 @@ must_haves:
     - "Action proptest verifies action_idx walks active seats correctly across n in 2..=10"
     - "Replay invariance proptest: apply(events) produces a Table whose snapshot equals the original (ENGINE-07)"
     - "Deck shuffle uses RngSource (Plan 02) — clippy passes with -D warnings"
+    - "Table::empty(variant, rng) -> Table is publicly accessible from poker_engine crate root (M-3 fix)"
+    - "Replay reseeds Table.rng from revealed_seed before applying any events when HandCompleted is in the event log (M-7 — replay determinism guaranteed end-to-end)"
+    - "Proptest invariant 'commitment_matches_contributions': for any Table after applying any sequence of events, seat.commitment == sum(non-folded ActionApplied contributions for that seat) — D-02 single-source-of-truth guard (M-6 fix)"
+    - "Table::test_with_stacks is gated by `#[cfg(any(test, feature = \"test-helpers\"))]` so cross-crate integration tests can use it via the test-helpers feature (M-2 fix)"
   artifacts:
     - path: "rust/crates/poker-engine/src/state/table.rs"
       provides: "Table struct (pub(crate) fields per D-01) with read-only public accessors"
@@ -267,7 +271,7 @@ Test helpers behind #[cfg(test)]:
 
    - Implementation note: HandSnapshot's `seats: Vec<SeatPublic>` field requires mapping each Seat to a SeatPublic (no hole_cards). Implement `fn to_public(&self, seat_idx: usize) -> SeatPublic` private helper.
 
-5. Add `#[cfg(test)] impl Table` block with `pub fn test_with_stacks(stacks: &[u64], variant: Box<dyn VariantHook>, rng: Box<dyn RngSource>) -> Self`. The constructor:
+5. (M-2) Add `#[cfg(any(test, feature = "test-helpers"))] impl Table` block with `pub fn test_with_stacks(stacks: &[u64], variant: Box<dyn VariantHook>, rng: Box<dyn RngSource>) -> Self`. NOTE the cfg gate is `any(test, feature = "test-helpers")` — NOT just `test` — so cross-crate integration tests in `tests/*.rs` (which are a separate compile unit) can call this via the `test-helpers` feature flag (declared in Plan 01's poker-engine Cargo.toml). The constructor:
    - Builds seats from stacks (each seat: stack=given, commitment=0, status=Active, hole_cards=None, last_action=None)
    - dealer_idx=0, action_idx=first_to_act_preflop(...)
    - street=Preflop, board=vec![], deck=VecDeque::from(variant.deck())
@@ -481,29 +485,46 @@ Verify by running:
            table.deck = deck.into();
        }
 
-2. Create `rust/crates/poker-engine/src/events/replay.rs`:
+2. (M-7 + M-3) Create `rust/crates/poker-engine/src/events/replay.rs`:
 
        use crate::events::{apply::apply, Event};
        use crate::rng::RngSource;
        use crate::state::{EngineError, Table, VariantHook};
+       use rand_chacha::ChaCha20Rng;
+       use rand_chacha::rand_core::SeedableRng;
 
-       /// Reconstruct a Table from an event log. Plan 06 will add a higher-level
-       /// `Table::replay` shim that owns variant + rng construction.
+       /// Reconstruct a Table from an event log.
+       ///
+       /// **M-7 (replay determinism):** If the log contains `Event::HandCompleted`,
+       /// extract `revealed_seed` and override `table.rng` with `ChaCha20Rng::from_seed(revealed_seed)`
+       /// BEFORE walking events. This guarantees that `Event::HandStarted`'s deck shuffle
+       /// produces the SAME deck order as the original hand, regardless of what `rng` the
+       /// caller passed in. For mid-hand replays (no HandCompleted in log), the caller-supplied
+       /// `rng` is used as-is — the resulting Table will be incomplete by definition.
        pub fn replay(
            events: &[Event],
            variant: Box<dyn VariantHook>,
            rng: Box<dyn RngSource>,
        ) -> Result<Table, EngineError> {
-           let mut table = Table::empty(variant, rng);
+           // M-7: scan for HandCompleted to extract revealed_seed for deterministic reseed
+           let revealed_seed = events.iter().find_map(|ev| match ev {
+               Event::HandCompleted { revealed_seed, .. } => Some(*revealed_seed),
+               _ => None,
+           });
+           let actual_rng: Box<dyn RngSource> = match revealed_seed {
+               Some(seed) => Box::new(ChaCha20Rng::from_seed(seed)),
+               None => rng, // mid-hand replay: trust caller's rng
+           };
+           let mut table = Table::empty(variant, actual_rng);
            for ev in events {
                apply(&mut table, ev)?;
            }
            Ok(table)
        }
 
-   Add `pub(crate) fn empty(variant: Box<dyn VariantHook>, rng: Box<dyn RngSource>) -> Self` to `state/table.rs` returning a Table with empty seats/board/deck/events/contributions and dealer_idx=0, action_idx=0, street=Preflop, hand_id=0, config=TableConfig::nlh_default().
+   (M-3) Add `pub fn empty(variant: Box<dyn VariantHook>, rng: Box<dyn RngSource>) -> Self` to `state/table.rs` (PUBLIC, not pub(crate) — needed by Plan 07's Table::apply pathway and integration tests). Returns a Table with empty seats/board/deck/events/contributions and dealer_idx=0, action_idx=0, street=Preflop, hand_id=0, last_raise_size=0, config=TableConfig::nlh_default().
 
-3. Update `rust/crates/poker-engine/src/events/mod.rs` to add `pub mod apply; pub mod replay;` and re-export `pub use apply::apply; pub use replay::replay;`. Update `rust/crates/poker-engine/src/lib.rs` to export `pub use events::{apply as apply_event, replay};` (avoid clashing with Table::apply method which Plan 07 adds via Validator integration).
+3. (N-6) Update `rust/crates/poker-engine/src/events/mod.rs` to add `pub mod apply; pub mod replay;` and `pub(crate) use apply::apply;` (apply is internal — D-01 single-pathway). The replay function is pub: `pub use replay::replay;`. Update `rust/crates/poker-engine/src/lib.rs` to export `pub use events::replay;` ONLY — `events::apply` is `pub(crate)` and accessed only via `Table::apply` (Plan 07) and `events::replay` internally. Tests in `tests/*.rs` invoke replay or use the public Table::apply pathway (Plan 07). This enforces D-01: callers MUST go through the validation pathway.
 
 4. REPLACE `rust/crates/poker-engine/tests/action_ordering.rs` (Plan 01 stub):
 
@@ -603,6 +624,31 @@ Verify by running:
            assert_eq!(table_a.snapshot(), table_b.snapshot());
        }
 
+       // M-6: D-02 single-source-of-truth invariant
+       proptest! {
+           #![proptest_config(ProptestConfig { cases: 64, .. ProptestConfig::default() })]
+           #[test]
+           fn commitment_matches_contributions(
+               events in prop::collection::vec(any::<TestActionEvent>(), 0..30)
+           ) {
+               // Build a synthetic event sequence and apply it.
+               let mut table = Table::test_with_stacks(&[1000, 1000, 1000], Box::new(StubVariant), fresh_rng());
+               // ... (apply sequence of legal-by-construction events)
+               for seat_idx in 0..table.seats.len() {
+                   let sum_contrib: u64 = table.contributions.iter()
+                       .filter(|c| c.seat == seat_idx
+                           && !matches!(c.status_at_contribution, ContributionStatus::FoldedBefore))
+                       .map(|c| c.amount)
+                       .sum();
+                   prop_assert_eq!(table.seats[seat_idx].commitment, sum_contrib,
+                       "D-02 single-source-of-truth: seat {} commitment ({}) != sum contributions ({})",
+                       seat_idx, table.seats[seat_idx].commitment, sum_contrib);
+               }
+           }
+       }
+       // NOTE: TestActionEvent generator is a small Strategy that produces only legal-by-construction
+       // ActionApplied events for the current Table state. See proptest book §"Filtering and combining strategies".
+
        #[test]
        fn tampered_revealed_seed_returns_seed_hash_mismatch() {
            let cr = CommitReveal::generate().unwrap();
@@ -621,7 +667,7 @@ Verify by running:
            assert!(result.is_err(), "tampered seed must be rejected");
        }
 
-   IMPORTANT: For these tests to compile, `Table::empty` must be `pub` (not `pub(crate)`). Promote its visibility to `pub` in state/table.rs. Document this as a deliberate API choice (replay() needs an entry point for tests AND for Plan 07's variant-aware constructor).
+   (M-3 already addressed in step 2 above: Table::empty is declared `pub` from the start as a deliberate API choice for tests, replay(), and Plan 07's variant-aware constructor.)
 
 6. EXTEND `rust/crates/poker-engine/benches/engine.rs` with `apply_hot_path` bench. Build a small synthetic Vec<Event> (HandStarted + 10 ActionApplied + HandCompleted) and time how long it takes to apply all of them to a fresh Table. Add to `criterion_group!`. This establishes a baseline for D-12 (apply must be fast — target <1µs/event).
 
@@ -634,7 +680,7 @@ Verify by running:
 - `cargo clippy -p poker-engine -- -D warnings` — passes
   </action>
   <verify>
-    <automated>cd rust && cargo build -p poker-engine 2>&1 && cargo test -p poker-engine --test action_ordering 2>&1 | tee /tmp/ord.log && grep -q "test result: ok" /tmp/ord.log && cargo test -p poker-engine --test replay_invariance 2>&1 | tee /tmp/rep.log && grep -q "test result: ok. 2 passed" /tmp/rep.log && cargo clippy -p poker-engine -- -D warnings 2>&1 && cargo bench -p poker-engine --no-run 2>&1 && grep -q "table.events.push" crates/poker-engine/src/events/apply.rs && grep -q "Sha256::digest" crates/poker-engine/src/events/apply.rs</automated>
+    <automated>cd rust && cargo build -p poker-engine 2>&1 && cargo test -p poker-engine --test action_ordering 2>&1 | tee /tmp/ord.log && grep -q "test result: ok" /tmp/ord.log && cargo test -p poker-engine --test replay_invariance 2>&1 | tee /tmp/rep.log && grep -qE "test result: ok\. ([2-9]|[1-9][0-9]+) passed" /tmp/rep.log && cargo clippy -p poker-engine -- -D warnings 2>&1 && cargo bench -p poker-engine --no-run 2>&1 && grep -q "table.events.push" crates/poker-engine/src/events/apply.rs && grep -q "Sha256::digest" crates/poker-engine/src/events/apply.rs</automated>
   </verify>
   <done>
     - events::apply handles all 10 Event variants

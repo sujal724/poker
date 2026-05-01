@@ -30,6 +30,7 @@ must_haves:
     - "ChaCha20Rng::from_seed(seed) is reproducible (same seed yields same byte stream)"
     - "criterion bench runs an RNG entropy sample without panicking"
     - "clippy enforces no thread_rng() in poker-engine crate (build passes with -D warnings)"
+    - "All chip math uses u64 — `grep -rn 'f32\\|f64' crates/poker-engine/src/state` produces zero hits (Pitfall 4 / N-4 fix)"
   artifacts:
     - path: "rust/crates/poker-engine/src/state/card.rs"
       provides: "Card type (u8 0..52, rank/suit accessors)"

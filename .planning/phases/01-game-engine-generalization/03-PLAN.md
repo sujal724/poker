@@ -16,7 +16,7 @@ autonomous: true
 requirements: [ENGINE-07]
 must_haves:
   truths:
-    - "Event enum has at least 9 variants covering hand lifecycle (HandStarted/BlindsPosted/HoleCardsDealt/ActionApplied/StreetAdvanced/UncalledBetReturned/ShowdownRevealed/PotsAwarded/HandCompleted)"
+    - "Event enum has exactly 10 variants covering hand lifecycle (HandStarted/BlindsPosted/HoleCardsDealt/ActionApplied/StreetAdvanced/UncalledBetReturned/ShowdownRevealed/PotsAwarded/HandCompleted/PlayerSatOut) — M-1 corrected from 9"
     - "HandSnapshot and DecisionSnapshot read-model types exist"
     - "PotAward struct exists with winners + amount_per_winner + remainder fields"
     - "Every Event/Snapshot/PotAward type derives Serialize and Deserialize"
@@ -344,7 +344,7 @@ Verify by running:
 - `cargo clippy -p poker-engine -- -D warnings` — passes
   </action>
   <verify>
-    <automated>cd rust && cargo build -p poker-engine 2>&1 && cargo test -p poker-engine events:: 2>&1 | tee /tmp/events-mod.log && grep -q "test result: ok" /tmp/events-mod.log && cargo test -p poker-engine --test events_codec 2>&1 | tee /tmp/events-codec.log && grep -q "test result: ok. 4 passed" /tmp/events-codec.log && cargo clippy -p poker-engine -- -D warnings 2>&1</automated>
+    <automated>cd rust && cargo build -p poker-engine 2>&1 && cargo test -p poker-engine events:: 2>&1 | tee /tmp/events-mod.log && grep -q "test result: ok" /tmp/events-mod.log && cargo test -p poker-engine --test events_codec 2>&1 | tee /tmp/events-codec.log && grep -qE "test result: ok\. ([4-9]|[1-9][0-9]+) passed" /tmp/events-codec.log && cargo clippy -p poker-engine -- -D warnings 2>&1</automated>
   </verify>
   <done>
     - HandSnapshot, DecisionSnapshot, SeatPublic, Pot (placeholder) types exist and derive Serialize/Deserialize/PartialEq/Eq

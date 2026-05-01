@@ -194,7 +194,10 @@ NOTE: rs-poker 4.1 API verification: confirm during implementation that `FlatHan
    e. Internal #[cfg(test)] tests:
 
       - `royal_flush_in_spades_is_straight_flush`: build hole = [As, Ks], board = [Qs, Js, Ts, 2c, 3d]; assert that the resulting HandRank.0 matches the StraightFlush variant of rs_poker::core::Rank (use `matches!(rank.0, Rank::StraightFlush(_))` if rs-poker 4.1 uses tuple variants; adjust based on actual API).
-      - `four_aces_beats_full_house`: build a four-aces hand and a full-house hand; assert four_aces > full_house.
+      - `four_aces_beats_full_house` (N-2: exact card encodings, value=rank-2 so 12=A, 11=K, 10=Q; suit 0=c, 1=d, 2=h, 3=s):
+         - Four-aces hand: hole = `[Card::new(12, 0), Card::new(12, 1)]` (Ac, Ad); board = `[Card::new(12, 2), Card::new(12, 3), Card::new(0, 0), Card::new(1, 1), Card::new(2, 2)]` (Ah, As, 2c, 3d, 4h)
+         - Full-house hand: hole = `[Card::new(11, 0), Card::new(11, 1)]` (Kc, Kd); board = `[Card::new(11, 2), Card::new(10, 0), Card::new(10, 1), Card::new(0, 2), Card::new(1, 3)]` (Kh, Qc, Qd, 2h, 3s)
+         - Assert: `evaluate_seven_card(four_aces_hole, four_aces_board) > evaluate_seven_card(full_house_hole, full_house_board)`
       - `same_input_same_output`: call evaluate_seven_card twice with identical args; assert equality (determinism — ENGINE-05).
       - `to_rs_card_round_trip_all_52`: for c in 0..52u8, call `to_rs_card(Card(c))` and assert no panic.
 
