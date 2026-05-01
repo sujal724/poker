@@ -529,7 +529,7 @@ Verify by running `cargo test -p poker-engine state::pot`. At least 9 tests must
        fn three_way_tie_with_button_2() {
            let pot = Pot { amount: 100, eligible: vec![0, 1, 2] };
            let ranks = rank_map(&[(0, 3), (1, 3), (2, 3)]);
-           let award = settle_pot(&pot, &ranks, 2, 0);  // button = 2; first left = 0
+           let award = settle_pot(&pot, &ranks, /*button*/ 2, /*n_seats*/ 3, /*pot_index*/ 0);  // button = 2; first left = 0
            assert_eq!(award.amount_per_winner, 33);
            assert_eq!(award.remainder, 1);
            assert_eq!(award.remainder_recipient, Some(0));
@@ -540,7 +540,7 @@ Verify by running `cargo test -p poker-engine state::pot`. At least 9 tests must
            // settle_pot only sees eligible — any folded-out seat is already filtered upstream.
            let pot = Pot { amount: 100, eligible: vec![0, 2] };  // seat 1 folded
            let ranks = rank_map(&[(0, 0), (2, 3)]);
-           let award = settle_pot(&pot, &ranks, 0, 0);
+           let award = settle_pot(&pot, &ranks, /*button*/ 0, /*n_seats*/ 3, /*pot_index*/ 0);
            assert_eq!(award.winners, vec![2]);
        }
 
@@ -548,7 +548,7 @@ Verify by running `cargo test -p poker-engine state::pot`. At least 9 tests must
        fn pot_index_is_passed_through() {
            let pot = Pot { amount: 50, eligible: vec![0] };
            let ranks = rank_map(&[(0, 3)]);
-           let award = settle_pot(&pot, &ranks, 0, 7);
+           let award = settle_pot(&pot, &ranks, /*button*/ 0, /*n_seats*/ 1, /*pot_index*/ 7);
            assert_eq!(award.pot_index, 7);
        }
 
