@@ -561,12 +561,12 @@ Verify by running:
            }
        }
 
-5. REPLACE `rust/crates/poker-engine/tests/replay_invariance.rs` (Plan 01 stub) with a focused integration test that exercises apply + replay. Because the full hand-loop pathway lands in Plan 06 (PotsAwarded, side pots) and Plan 07 (Validator gluing Action -> Event), this test stays at the EVENT level: build a Vec<Event> manually, run replay(), and confirm the resulting Table snapshot matches a reference Table produced by applying the same events to a fresh Table.
+5. REPLACE `rust/crates/poker-engine/tests/replay_invariance.rs` (Plan 01 stub) with a focused integration test. **Key constraint (N-6):** `events::apply` is `pub(crate)` so integration tests CANNOT call it directly. Instead, prove ENGINE-07 by calling `replay()` twice on the same event log and asserting bit-for-bit identical snapshots. M-7's reseeding logic guarantees this works even when the caller passes a different `rng` each time (because `revealed_seed` overrides the input rng).
 
-       //! ENGINE-07: Replay invariance — apply(events) on fresh Table equals replay(events).
-       use poker_engine::{apply_event, replay, Card, CommitReveal, Event, PlayerStatus, RngSource, SeatAssignment, Table, TableConfig, Street, VariantHook};
+       //! ENGINE-07: Replay invariance — replay(events) is deterministic (idempotent on output).
+       use poker_engine::{replay, Card, CommitReveal, Event, PlayerStatus, RngSource, SeatAssignment, Table, TableConfig, Street, VariantHook};
        use rand_chacha::ChaCha20Rng;
-       use rand_core::SeedableRng;
+       use rand_chacha::rand_core::SeedableRng;
        use std::collections::VecDeque;
 
        struct StubVariant;
@@ -577,14 +577,13 @@ Verify by running:
            fn deck(&self) -> Vec<Card> { (0..52u8).map(Card).collect() }
        }
 
-       fn fresh_rng() -> Box<dyn RngSource> {
-           Box::new(ChaCha20Rng::from_seed([7u8; 32]))
+       fn fresh_rng_seeded(seed_byte: u8) -> Box<dyn RngSource> {
+           Box::new(ChaCha20Rng::from_seed([seed_byte; 32]))
        }
 
        fn synthetic_events() -> Vec<Event> {
            let cr = CommitReveal::generate().unwrap();
            let seed_hash = cr.hash;
-           // We keep cr.seed for the HandCompleted reveal.
            vec![
                Event::HandStarted {
                    hand_id: 1,
@@ -608,20 +607,17 @@ Verify by running:
        }
 
        #[test]
-       fn replay_produces_same_state_as_step_apply() {
+       fn replay_is_deterministic_across_different_input_rngs() {
+           // Per M-7: replay() reseeds Table.rng from revealed_seed before walking events.
+           // Therefore two replay() calls with DIFFERENT initial rngs must produce IDENTICAL snapshots.
            let events = synthetic_events();
 
-           // Path A: replay() helper.
-           let table_a = replay(&events, Box::new(StubVariant), fresh_rng()).unwrap();
+           let table_a = replay(&events, Box::new(StubVariant), fresh_rng_seeded(7)).unwrap();
+           let table_b = replay(&events, Box::new(StubVariant), fresh_rng_seeded(99)).unwrap();
 
-           // Path B: manual step-apply.
-           let mut table_b = Table::empty(Box::new(StubVariant), fresh_rng());
-           for ev in &events {
-               apply_event(&mut table_b, ev).unwrap();
-           }
-
-           // Snapshots must match (ENGINE-07).
-           assert_eq!(table_a.snapshot(), table_b.snapshot());
+           // Snapshots must match (ENGINE-07 — replay determinism guaranteed by M-7 reseed).
+           assert_eq!(table_a.snapshot(), table_b.snapshot(),
+               "replay determinism failed: same event log produced different snapshots from different input rngs");
        }
 
        // M-6: D-02 single-source-of-truth invariant
@@ -632,7 +628,7 @@ Verify by running:
                events in prop::collection::vec(any::<TestActionEvent>(), 0..30)
            ) {
                // Build a synthetic event sequence and apply it.
-               let mut table = Table::test_with_stacks(&[1000, 1000, 1000], Box::new(StubVariant), fresh_rng());
+               let mut table = Table::test_with_stacks(&[1000, 1000, 1000], Box::new(StubVariant), fresh_rng_seeded(7));
                // ... (apply sequence of legal-by-construction events)
                for seat_idx in 0..table.seats.len() {
                    let sum_contrib: u64 = table.contributions.iter()
@@ -663,8 +659,8 @@ Verify by running:
                },
                Event::HandCompleted { hand_id: 1, revealed_seed: bad, final_stacks: vec![], timestamp_ms: 1 },
            ];
-           let result = replay(&events, Box::new(StubVariant), fresh_rng());
-           assert!(result.is_err(), "tampered seed must be rejected");
+           let result = replay(&events, Box::new(StubVariant), fresh_rng_seeded(7));
+           assert!(result.is_err(), "tampered seed must be rejected (SHA-256(revealed_seed) must match HandStarted.seed_hash)");
        }
 
    (M-3 already addressed in step 2 above: Table::empty is declared `pub` from the start as a deliberate API choice for tests, replay(), and Plan 07's variant-aware constructor.)

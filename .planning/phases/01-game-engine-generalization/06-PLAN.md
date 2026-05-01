@@ -22,7 +22,7 @@ must_haves:
     - "Sum of returned pots equals sum of non-FoldedBefore contributions (pot conservation invariant)"
     - "Folded players' chips remain in pot but eligible list excludes them (Pitfall 1 protection)"
     - "Stranded-chip edge case handled: [100 all-in, 250 folded, 400 all-in, 1000 active] produces canonical pot layout (RESEARCH.md §5 worked example)"
-    - "Tied-hand pot distribution: settle_pot(pot, ranks_by_seat, button_idx) returns PotAward with even split + remainder going to first-left-of-button winner"
+    - "Tied-hand pot distribution: settle_pot(pot, ranks_by_seat, button_idx, n_seats, pot_index) returns PotAward with even split + remainder going to first-left-of-button winner (M-4 corrected signature)"
     - "100+ insta snapshot scenarios cover heads-up through 10-handed all-in distributions (TEST-01)"
     - "Pot conservation proptest holds across random stack distributions in 2..=10 players"
     - "settle_pot signature includes n_seats: usize parameter (M-4 — ring topology correctness; sourced from Table.seats().len())"
@@ -61,7 +61,7 @@ Build the side pot algorithm (D-02 — pure `compute_pots` function from contrib
 
 Purpose: ENGINE-02 + ENGINE-03 + TEST-01 close in this plan. Side pots are the highest-risk algorithm in Phase 1 (Pitfall 1 + 3 + worked example in RESEARCH.md §5 exposes a stranded-chip edge case that naive algorithms miss). The "peel the smallest contribution" approach is canonical and pure-function-testable.
 
-Output: poker-engine exposes `compute_pots(contributions) -> Vec<Pot>` and `settle_pot(pot, ranks_by_seat, button_idx) -> PotAward`. 100+ insta scenarios in tests/all_in_scenarios.rs. Property tests for conservation and edge cases.
+Output: poker-engine exposes `compute_pots(contributions) -> Vec<Pot>` and `settle_pot(pot, ranks_by_seat, button_idx, n_seats, pot_index) -> PotAward`. 100+ insta scenarios in tests/all_in_scenarios.rs. Property tests for conservation and edge cases.
 </objective>
 
 <execution_context>
@@ -224,12 +224,13 @@ Re-export `pub use state::pot::{compute_pots, settle_pot, settle_pots, Pot};` fr
            pots
        }
 
-4. Implement settle_pot:
+4. Implement settle_pot (M-4: signature now takes `n_seats: usize` for ring-topology correctness):
 
        pub fn settle_pot(
            pot: &Pot,
            ranks: &HashMap<usize, HandRank>,
            button_idx: usize,
+           n_seats: usize,
            pot_index: usize,
        ) -> PotAward {
            // Find maximum rank among eligible seats.
@@ -248,7 +249,7 @@ Re-export `pub use state::pot::{compute_pots, settle_pot, settle_pots, Pot};` fr
            let remainder = pot.amount % n;
            let remainder_recipient = if remainder > 0 {
                // First-left-of-button winner per RESEARCH.md "Open Questions" §2.
-               first_left_of_button(&winners, button_idx)
+               first_left_of_button(&winners, button_idx, n_seats)
            } else { None };
 
            PotAward {
@@ -261,20 +262,19 @@ Re-export `pub use state::pot::{compute_pots, settle_pot, settle_pots, Pot};` fr
            }
        }
 
-       fn first_left_of_button(winners: &[usize], button_idx: usize) -> Option<usize> {
-           // winners is sorted; we walk forward from (button + 1) and pick the first found.
-           // To handle ring topology, we generate a candidate sequence (button+1, button+2, ...)
-           // and return the first that's in winners.
-           if winners.is_empty() { return None; }
-           // Use the maximum winner as a ring upper bound proxy (caller passes seat indices < n).
-           let n = winners.iter().max().copied().unwrap() + 1;
-           let n = n.max(button_idx + 1);
-           for offset in 1..=n {
-               let candidate = (button_idx + offset) % n;
+       /// M-4 fix: Use the actual table seat count for ring topology, NOT a derived value
+       /// from `winners.iter().max()`. Caller passes `n_seats = Table::seats().len()`.
+       fn first_left_of_button(winners: &[usize], button_idx: usize, n_seats: usize) -> Option<usize> {
+           if winners.is_empty() || n_seats == 0 { return None; }
+           debug_assert!(button_idx < n_seats, "button must be a valid seat");
+           debug_assert!(winners.iter().all(|&w| w < n_seats), "all winners must be valid seats");
+           for offset in 1..=n_seats {
+               let candidate = (button_idx + offset) % n_seats;
                if winners.contains(&candidate) {
                    return Some(candidate);
                }
            }
+           // Unreachable when winners is non-empty and all valid; keep for defensive return.
            winners.first().copied()
        }
 
@@ -282,9 +282,10 @@ Re-export `pub use state::pot::{compute_pots, settle_pot, settle_pots, Pot};` fr
            pots: &[Pot],
            ranks: &HashMap<usize, HandRank>,
            button_idx: usize,
+           n_seats: usize,
        ) -> Vec<PotAward> {
            pots.iter().enumerate()
-               .map(|(i, p)| settle_pot(p, ranks, button_idx, i))
+               .map(|(i, p)| settle_pot(p, ranks, button_idx, n_seats, i))
                .collect()
        }
 
