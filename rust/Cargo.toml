@@ -1,0 +1,12 @@
+[workspace]
+members = [
+    "crates/poker-core",
+    "crates/poker-abstractions",
+    "crates/poker-variants",
+    "crates/poker-engine",
+    "crates/poker-api",
+    "crates/poker-cfr",
+    "crates/poker-cli",
+    "crates/poker-py",
+]
+resolver = "2"
