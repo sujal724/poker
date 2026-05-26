@@ -35,7 +35,16 @@ All 64 v1 requirements map cleanly to these four phases with no orphans. Phases 
   4. Hand ranking is deterministic and correct for 1000+ test hands against canonical reference
   5. Position logic (button, SB, BB, UTG) works correctly for 2-10 player tables with proper action order
 
-**Plans**: TBD
+**Plans:** 7 plans
+
+Plans:
+- [ ] 01-PLAN.md — Workspace + tooling setup (2-crate workspace, dev-deps, clippy.toml, rustfmt.toml, test/bench scaffolding)
+- [ ] 02-PLAN.md — Core state primitives (Card/Street/Seat/Action/TableConfig) + RNG commit-reveal protocol
+- [ ] 03-PLAN.md — Event enum + HandSnapshot/DecisionSnapshot read models + dual codec (JSON + MessagePack)
+- [ ] 04-PLAN.md — rs-poker 4.1.0 hand evaluator wrapper + exhaustive 2.6M hand enumeration test
+- [ ] 05-PLAN.md — Table struct + events::apply (sole mutator) + replay + n-player position helpers (with n==2 heads-up branch)
+- [ ] 06-PLAN.md — Side pot algorithm (compute_pots) + tied-pot settlement + 100+ insta scenarios for TEST-01
+- [ ] 07-PLAN.md — GameVariant trait + NoLimitHoldem impl + Validator + 8 NLH rules + Table::apply wiring
 
 ### Phase 2: Multiplayer Infrastructure
 

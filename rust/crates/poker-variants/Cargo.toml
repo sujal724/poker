@@ -1,0 +1,11 @@
+[package]
+name = "poker-variants"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+poker-core = { path = "../poker-core" }
+
+[lib]
+path = "src/lib.rs"
+

@@ -1,0 +1,16 @@
+[package]
+name = "poker-py"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "poker_py"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+poker-abstractions = { path = "../poker-abstractions" }
+poker-api = { path = "../poker-api" }
+poker-core = { path = "../poker-core" }
+poker-engine = { path = "../poker-engine" }
+pyo3 = { version = "0.22", features = ["extension-module"] }

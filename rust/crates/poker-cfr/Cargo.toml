@@ -1,0 +1,12 @@
+[package]
+name = "poker-cfr"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+poker-api = { path = "../poker-api" }
+poker-core = { path = "../poker-core" }
+
+[lib]
+path = "src/lib.rs"
+
